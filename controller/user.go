@@ -581,6 +581,7 @@ func generateDefaultSidebarConfig(userRole int) string {
 	defaultConfig["chat"] = map[string]any{
 		"enabled":    true,
 		"playground": true,
+		"drawing":    true,
 		"chat":       true,
 	}
 

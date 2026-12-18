@@ -552,6 +552,7 @@ export interface ModelGroupSelectorProps {
   selectedGroup: string
   groups: GroupOption[]
   onGroupChange: (value: string) => void
+  groupSuffix?: (group: GroupOption) => React.ReactNode
   // Common props
   className?: string
   disabled?: boolean
@@ -568,6 +569,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   selectedGroup,
   groups,
   onGroupChange,
+  groupSuffix,
   className,
   disabled = false,
 }) => {
@@ -707,6 +709,11 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
               <span className='min-w-0 truncate font-medium'>
                 {group.label}
               </span>
+              {groupSuffix && (
+                <span className='ms-auto shrink-0 text-[11px] tabular-nums'>
+                  {groupSuffix(group)}
+                </span>
+              )}
               <Check
                 className={cn(
                   'size-3.5 shrink-0',

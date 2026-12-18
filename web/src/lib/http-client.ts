@@ -151,6 +151,8 @@ api.interceptors.request.use(async (config) => {
     try {
       const headers = await getFreshAuthHeaders()
       for (const [name, value] of Object.entries(headers)) {
+        // Let the browser supply the multipart boundary for file uploads.
+        if (name === 'Content-Type' && config.data instanceof FormData) continue
         config.headers.set(name, value)
       }
     } catch (error) {

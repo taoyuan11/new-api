@@ -71,6 +71,11 @@ export function SidebarModulesCard() {
           description: t('AI model testing environment'),
         },
         {
+          key: 'drawing',
+          title: t('Drawing'),
+          description: t('Generate and edit images using account quota.'),
+        },
+        {
           key: 'chat',
           title: t('Chat'),
           description: t('Chat session management'),

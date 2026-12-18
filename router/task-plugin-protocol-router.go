@@ -24,6 +24,17 @@ func SetTaskPluginProtocolRouter(router *gin.Engine) {
 	}
 }
 
+// The console and API authenticate separately, then use identical image routing,
+// including providers that implement the OpenAI Images protocol via tasks.
+func imageRelayHandlers() []gin.HandlerFunc {
+	return []gin.HandlerFunc{
+		middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
+		func(c *gin.Context) {
+			controller.RelayTaskPluginEndpoint(c, func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIImage) })
+		},
+	}
+}
+
 func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, error) {
 	switch protocol + "." + operation {
 	case "openai_responses.create":
@@ -35,13 +46,9 @@ func taskPluginProtocolHandlers(protocol, operation string) ([]gin.HandlerFunc, 
 			},
 		}, nil
 	case "openai_image.generate", "openai_image.edit":
-		return []gin.HandlerFunc{
+		return append([]gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth(),
-			middleware.ModelRequestRateLimit(), middleware.RouteTaskPluginEndpoint(), middleware.PrepareTaskPluginEndpoint(), middleware.Distribute(),
-			func(c *gin.Context) {
-				controller.RelayTaskPluginEndpoint(c, func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIImage) })
-			},
-		}, nil
+		}, imageRelayHandlers()...), nil
 	case "openai_video.create":
 		return []gin.HandlerFunc{
 			middleware.RouteTag("relay"), middleware.TokenAuth(), middleware.SystemPerformanceCheck(),

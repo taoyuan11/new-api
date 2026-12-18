@@ -27,6 +27,7 @@ import {
   LayoutDashboard,
   ListTodo,
   MessageSquare,
+  Palette,
   PlugZap,
   Radio,
   ServerCog,
@@ -62,6 +63,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Playground'),
             url: '/playground',
             icon: FlaskConical,
+          },
+          {
+            title: t('Drawing'),
+            url: '/chat/drawing',
+            icon: Palette,
           },
           {
             title: t('Chat'),

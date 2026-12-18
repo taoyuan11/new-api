@@ -674,7 +674,11 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		info.RelayMode = c.GetInt("relay_mode")
 	}
 
-	if strings.HasPrefix(c.Request.URL.Path, "/pg") {
+	// Drawing normalizes the URL for protocol dispatch after dashboard auth.
+	// Gin's matched route still identifies the session-billed request.
+	if strings.HasPrefix(c.FullPath(), "/pg/images/") {
+		info.IsPlayground = true
+	} else if strings.HasPrefix(c.Request.URL.Path, "/pg") {
 		info.IsPlayground = true
 		info.RequestURLPath = strings.TrimPrefix(info.RequestURLPath, "/pg")
 		info.RequestURLPath = "/v1" + info.RequestURLPath

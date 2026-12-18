@@ -94,6 +94,35 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
   return result
 }
 
+describe('drawing sidebar visibility', () => {
+  it('places Drawing below Playground for existing configurations', () => {
+    const { result } = sidebarFor({ chat: { enabled: true, playground: true } })
+    const chat = result.current.find((group) => group.id === 'chat')
+    expect(chat?.items.map((item) => item.title)).toEqual([
+      'Playground',
+      'Drawing',
+      'Chat',
+    ])
+    expect(chat?.items[1].url).toBe('/chat/drawing')
+  })
+
+  it.each([
+    [{ chat: { drawing: false } }, { chat: { drawing: true } }],
+    [{ chat: { enabled: false } }, undefined],
+    [undefined, { chat: { drawing: false } }],
+  ])(
+    'respects the administrator and user drawing switches (%j, %j)',
+    (admin, user) => {
+      const { result } = sidebarFor(admin, user)
+      expect(
+        result.current
+          .flatMap((group) => group.items)
+          .some((item) => item.url === '/chat/drawing')
+      ).toBe(false)
+    }
+  )
+})
+
 describe('security sidebar visibility', () => {
   it('old configurations show Security & Access immediately after Profile and keep API Keys', () => {
     const { result } = sidebarFor(

@@ -1,7 +1,12 @@
 package router
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,10 +14,14 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,6 +153,203 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 			assert.Contains(t, recorder.Body.String(), `"code":"model_not_found"`)
 		})
 	}
+}
+
+func TestDrawingWithDashboardSession(t *testing.T) {
+	h := newRelayHarness(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.AuditLog{}))
+	channel := h.newChannel(constant.ChannelTypeOpenAI, "local-test")
+	channel.Models = "gpt-image-1,gpt-4o"
+	channel.Group = "default,vip"
+	h.install(t, channel)
+	h.upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(req.Body, "reject this prompt") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"bad prompt"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"aW1hZ2U="}],"usage":{"input_tokens":500,"output_tokens":1000,"total_tokens":1500}}`)
+	}
+	login, err := service.CreateLoginSession(h.userID, "password", "127.0.0.1", "drawing test")
+	require.NoError(t, err)
+	send := func(t *testing.T, path, access, contentType, body string) (int, string) {
+		t.Helper()
+		method := http.MethodPost
+		if body == "" {
+			method = http.MethodGet
+		}
+		request, err := http.NewRequest(method, h.gateway.URL+"/pg/images/"+path, strings.NewReader(body))
+		require.NoError(t, err)
+		if access != "" {
+			request.Header.Set("Authorization", "Bearer "+access)
+		}
+		request.Header.Set("Content-Type", contentType)
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		h.waitIdle(t)
+		return response.StatusCode, string(data)
+	}
+	const request = `{"model":"gpt-image-1","prompt":"an island","size":"1024x1024","quality":"low"}`
+	t.Run("admin can disable drawing including direct submissions", func(t *testing.T) {
+		common.OptionMapRWMutex.Lock()
+		previous := common.OptionMap
+		common.OptionMap = map[string]string{"SidebarModulesAdmin": `{"chat":{"enabled":true,"drawing":false}}`}
+		common.OptionMapRWMutex.Unlock()
+		t.Cleanup(func() {
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap = previous
+			common.OptionMapRWMutex.Unlock()
+		})
+		status, _ := send(t, "generations", login.AccessToken, gin.MIMEJSON, request)
+		assert.Equal(t, http.StatusForbidden, status)
+		assert.Empty(t, h.upstream.captured())
+	})
+	t.Run("requires session and limits discovery to authorized image models", func(t *testing.T) {
+		status, _ := send(t, "models", "", "", "")
+		assert.Equal(t, http.StatusUnauthorized, status)
+		status, _ = send(t, "models?group=private", login.AccessToken, "", "")
+		assert.Equal(t, http.StatusForbidden, status)
+		status, data := send(t, "models?group=default", login.AccessToken, "", "")
+		require.Equal(t, http.StatusOK, status, data)
+		assert.Contains(t, data, "gpt-image-1")
+		assert.NotContains(t, data, "gpt-4o")
+	})
+	t.Run("rejects personal access tokens and revoked sessions before billing", func(t *testing.T) {
+		suffix, err := common.GenerateRandomCharsKey(43)
+		require.NoError(t, err)
+		raw := model.AccessTokenPrefix + suffix
+		token := model.UserAccessToken{Name: "test", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+		require.NoError(t, token.SetScopes([]string{"profile:read"}))
+		require.NoError(t, model.CreateUserAccessToken(h.userID, &token, service.AccessTokenMaxPerUser))
+		status, _ := send(t, "generations", raw, gin.MIMEJSON, request)
+		assert.Equal(t, http.StatusForbidden, status)
+		session, err := service.CreateLoginSession(h.userID, "password", "127.0.0.1", "revoked")
+		require.NoError(t, err)
+		revoked, err := model.RevokeUserSession(h.userID, session.Session.SID, "logout")
+		require.NoError(t, err)
+		require.True(t, revoked)
+		status, _ = send(t, "generations", session.AccessToken, gin.MIMEJSON, request)
+		assert.Equal(t, http.StatusUnauthorized, status)
+		assert.Empty(t, h.upstream.captured())
+	})
+	t.Run("rejects disallowed parameters and models before contacting the provider", func(t *testing.T) {
+		for _, tc := range []struct {
+			path, body string
+			want       int
+		}{
+			{"generations?group=private", request, 403},
+			{"generations", `{"model":"gpt-4o","prompt":"hello"}`, 403},
+			{"generations", `{"model":"gpt-image-1","prompt":" "}`, 400},
+			{"generations", `{"model":"gpt-image-1","prompt":"a","n":2}`, 400},
+			{"generations", `{"model":"gpt-image-1","prompt":"a","parameters":{"n":3}}`, 400},
+			{"edits", request, 400},
+		} {
+			status, _ := send(t, tc.path, login.AccessToken, gin.MIMEJSON, tc.body)
+			assert.Equal(t, tc.want, status, tc.body)
+		}
+		assert.Empty(t, h.upstream.captured())
+	})
+	t.Run("charges the wallet and leaves API key quota untouched", func(t *testing.T) {
+		status, data := send(t, "generations?group=default", login.AccessToken, gin.MIMEJSON, request)
+		require.Equal(t, http.StatusOK, status, data)
+		assert.Contains(t, data, "b64_json")
+		calls := h.upstream.captured()
+		require.Len(t, calls, 1)
+		assert.Equal(t, "/v1/images/generations", calls[0].URL)
+		assert.NotEqual(t, "Bearer "+login.AccessToken, calls[0].Header.Get("Authorization"))
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Last(&log).Error)
+		assert.Equal(t, 0, log.TokenId)
+		assert.Equal(t, "Drawing", log.TokenName)
+		assert.Positive(t, log.Quota)
+		quota, err := model.GetUserQuota(h.userID, true)
+		require.NoError(t, err)
+		assert.Equal(t, 100_000_000-log.Quota, quota)
+		var token model.Token
+		require.NoError(t, model.DB.First(&token, h.tokenID).Error)
+		assert.Equal(t, 100_000_000, token.RemainQuota)
+
+		ratios := ratio_setting.GroupRatio2JSONString()
+		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios)) })
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2}`))
+		status, data = send(t, "generations?group=vip", login.AccessToken, gin.MIMEJSON, request)
+		require.Equal(t, http.StatusOK, status, data)
+		var vipLog model.Log
+		require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Last(&vipLog).Error)
+		assert.Equal(t, "vip", vipLog.Group)
+		assert.Equal(t, 2*log.Quota, vipLog.Quota)
+	})
+	t.Run("validates references and edits with four images without any keys", func(t *testing.T) {
+		require.NoError(t, model.DB.Delete(&model.Token{}, h.tokenID).Error)
+		h.upstream.reset()
+		for _, count := range []int{0, 1, 5, 4} {
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			require.NoError(t, form.WriteField("model", "gpt-image-1"))
+			require.NoError(t, form.WriteField("prompt", "combine"))
+			for range count {
+				file, err := form.CreateFormFile("image[]", "ref.png")
+				require.NoError(t, err)
+				if count == 1 {
+					_, err = io.WriteString(file, "not an image")
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, png.Encode(file, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+				}
+			}
+			require.NoError(t, form.Close())
+			status, data := send(t, "edits", login.AccessToken, form.FormDataContentType(), body.String())
+			if count != 4 {
+				assert.Equal(t, http.StatusBadRequest, status)
+				continue
+			}
+			require.Equal(t, http.StatusOK, status, data)
+		}
+		calls := h.upstream.captured()
+		require.Len(t, calls, 1)
+		assert.Equal(t, "/v1/images/edits", calls[0].URL)
+		assert.Equal(t, 4, strings.Count(calls[0].Body, `name="image[]"`))
+	})
+	t.Run("refunds failed upstream request", func(t *testing.T) {
+		before, err := model.GetUserQuota(h.userID, true)
+		require.NoError(t, err)
+		status, _ := send(t, "generations", login.AccessToken, gin.MIMEJSON, strings.Replace(request, "an island", "reject this prompt", 1))
+		assert.Equal(t, http.StatusBadRequest, status)
+		after, err := model.GetUserQuota(h.userID, true)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+	})
+	t.Run("subscription-only never falls back to a funded wallet", func(t *testing.T) {
+		h.upstream.reset()
+		require.NoError(t, model.UpdateUserSetting(h.userID, dto.UserSetting{BillingPreference: "subscription_only"}))
+		before, err := model.GetUserQuota(h.userID, true)
+		require.NoError(t, err)
+		require.Positive(t, before)
+		status, data := send(t, "generations", login.AccessToken, gin.MIMEJSON, request)
+		require.Equal(t, http.StatusForbidden, status, data)
+		assert.Empty(t, h.upstream.captured())
+
+		require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}))
+		plan := &model.SubscriptionPlan{Title: "Studio"}
+		require.NoError(t, model.DB.Create(plan).Error)
+		now := common.GetTimestamp()
+		sub := &model.UserSubscription{UserId: h.userID, PlanId: plan.Id, AmountTotal: 100_000_000, Status: "active", StartTime: now - 10, EndTime: now + 3600}
+		require.NoError(t, model.DB.Create(sub).Error)
+		status, data = send(t, "generations", login.AccessToken, gin.MIMEJSON, request)
+		require.Equal(t, http.StatusOK, status, data)
+		after, err := model.GetUserQuota(h.userID, true)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		require.NoError(t, model.DB.First(sub, sub.Id).Error)
+		var log model.Log
+		require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Last(&log).Error)
+		assert.Positive(t, log.Quota)
+		assert.Equal(t, int64(log.Quota), sub.AmountUsed)
+	})
 }
 
 func setupRelayRouterTestDB(t *testing.T) {
