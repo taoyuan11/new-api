@@ -64,7 +64,11 @@ function makeLog(other: LogOtherData): UsageLog {
   }
 }
 
-function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
+function renderDetails(
+  other: LogOtherData,
+  promptTokens = 0,
+  cache?: Pick<UsageLog, 'cache_rate' | 'cache_input_tokens'>
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -79,7 +83,7 @@ function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
   render(
     <QueryClientProvider client={queryClient}>
       <DetailsDialog
-        log={{ ...makeLog(other), prompt_tokens: promptTokens }}
+        log={{ ...makeLog(other), prompt_tokens: promptTokens, ...cache }}
         isAdmin={false}
         isRoot={false}
         open
@@ -93,6 +97,15 @@ function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
 function rowValue(label: string): string | null {
   return screen.getByText(label).nextElementSibling?.textContent ?? null
 }
+
+test('shows the normalized input denominator even when all Claude input came from cache', () => {
+  const queryClient = renderDetails({ claude: true, cache_tokens: 600 }, 0, {
+    cache_rate: 100,
+    cache_input_tokens: 600,
+  })
+  expect(rowValue('Cache rate')).toBe('100% (600 / 600)')
+  queryClient.clear()
+})
 
 test('shows the recorded request and response models in log details', () => {
   const queryClient = renderDetails({

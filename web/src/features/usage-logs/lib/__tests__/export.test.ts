@@ -33,6 +33,7 @@ const consumeLog: UsageLog = {
   model_name: 'gpt-4o-mini',
   quota: 250000,
   prompt_tokens: 2008,
+  cache_rate: 94.92,
   completion_tokens: 16,
   use_time: 3,
   is_stream: true,
@@ -42,6 +43,7 @@ const consumeLog: UsageLog = {
   group: 'default',
   ip: '203.0.113.9',
   other: JSON.stringify({
+    input_tokens_total: 2008,
     cache_tokens: 1906,
     cache_creation_tokens_5m: 10,
     cache_creation_tokens_1h: 5,
@@ -107,6 +109,7 @@ describe('usage log CSV export', () => {
       '16',
       '1906',
       '15',
+      '94.92%',
       '$0.5',
       '3s',
       '203.0.113.9',
@@ -153,7 +156,7 @@ describe('usage log CSV export', () => {
     const row = getLogCsvRow(topup, false, t)
 
     expect(row.slice(1, 2)).toEqual(['充值'])
-    expect(row.slice(5, 12)).toEqual(['', '', '', '', '', '', ''])
+    expect(row.slice(5, 13)).toEqual(['', '', '', '', '', '', '', ''])
     expect(row.at(-1)).toBe('充值 $5')
   })
 

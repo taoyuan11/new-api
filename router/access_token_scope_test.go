@@ -29,6 +29,7 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/setup",
 	"GET /api/status",
 	"GET /api/uptime/status",
+	"GET /api/cache-rates",
 	"GET /api/notice",
 	"GET /api/user-agreement",
 	"GET /api/privacy-policy",
@@ -146,6 +147,48 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	}
 }
 
+func setMetricsTestToken(t *testing.T, req *http.Request, name, scope string, role int) {
+	t.Helper()
+	user := model.User{Username: name, AffCode: name, Role: role, Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&user).Error)
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	raw := model.AccessTokenPrefix + suffix
+	token := model.UserAccessToken{Name: name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+	require.NoError(t, token.SetScopes([]string{scope}))
+	require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+	req.Header.Set("Authorization", "Bearer "+raw)
+}
+
+func TestCacheRateAccess(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}, &model.UserAccessToken{}, &model.AuditLog{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, tc := range []struct {
+		path, scope string
+		status      int
+	}{
+		{"/api/cache-rates", "", http.StatusOK},
+		{"/api/log/self/cache-rate", "", http.StatusUnauthorized},
+		{"/api/log/self/cache-rate", "profile:read", http.StatusForbidden},
+		{"/api/log/self/cache-rate", "usage:read", http.StatusOK},
+	} {
+		t.Run(tc.path+" "+tc.scope, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.scope != "" {
+				setMetricsTestToken(t, req, tc.scope, tc.scope, common.RoleCommonUser)
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			assert.Equal(t, tc.status, recorder.Code)
+			if tc.path == "/api/log/self/cache-rate" {
+				assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+			}
+		})
+	}
+}
+
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
@@ -163,15 +206,7 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil)
 			if tc.role != 0 {
-				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
-				require.NoError(t, model.DB.Create(&user).Error)
-				suffix, err := common.GenerateRandomCharsKey(43)
-				require.NoError(t, err)
-				raw := model.AccessTokenPrefix + suffix
-				token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
-				require.NoError(t, token.SetScopes([]string{tc.scope}))
-				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
-				req.Header.Set("Authorization", "Bearer "+raw)
+				setMetricsTestToken(t, req, tc.name, tc.scope, tc.role)
 			}
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, req)

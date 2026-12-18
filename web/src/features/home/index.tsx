@@ -23,6 +23,7 @@ import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
+import { CacheRatePanel } from '@/features/cache-rates/cache-rate-panel'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -123,6 +124,9 @@ export function Home() {
   return (
     <PublicLayout showMainContainer={false}>
       <Hero isAuthenticated={isAuthenticated} />
+      <div className='mx-auto w-full max-w-6xl px-4 pb-10 sm:px-6 md:pb-16'>
+        <CacheRatePanel />
+      </div>
       <Stats />
       <Features />
       <HowItWorks />

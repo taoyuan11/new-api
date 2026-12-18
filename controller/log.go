@@ -197,6 +197,24 @@ func GetLogByKey(c *gin.Context) {
 	})
 }
 
+func GetPublicCacheRates(c *gin.Context) {
+	rates, err := model.GetPublicCacheRates(c.Request.Context())
+	if err != nil {
+		common.ApiErrorT(c, "Failed to query statistics")
+		return
+	}
+	common.ApiSuccess(c, rates)
+}
+
+func GetSelfCacheRate(c *gin.Context) {
+	rate, err := model.GetUserCacheRate(c.Request.Context(), c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"rate": rate})
+}
+
 func GetLogsStat(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)

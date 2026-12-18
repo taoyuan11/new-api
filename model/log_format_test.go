@@ -2,12 +2,90 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
-
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestLogCacheRate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prompt int
+		other  string
+		input  int64
+		rate   float64
+	}{
+		{"zero reads", 200, "", 200, 0},
+		{"Claude fully cached", 0, `{"claude":true,"cache_tokens":120}`, 120, 100},
+		{"legacy split writes", 10, `{"cache_tokens":60,"cache_creation_tokens":30,"cache_creation_tokens_5m":20,"cache_creation_tokens_1h":10}`, 100, 60},
+		{"OpenAI prompt includes writes", 200, `{"cache_tokens":70,"cache_creation_tokens":100,"cache_creation_tokens_12h":50}`, 200, 35},
+		{"no input", 0, "{}", 0, 0},
+		{"bad metadata", 60, `{"cache_tokens":`, 0, 0},
+		{"impossible read count", 20, `{"cache_tokens":70}`, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &Log{Type: LogTypeConsume, PromptTokens: tc.prompt, Other: tc.other}
+			FormatAdminLogs([]*Log{log})
+			assert.Equal(t, tc.input, log.CacheInputTokens)
+			if tc.input == 0 {
+				assert.Nil(t, log.CacheRate)
+				return
+			}
+			require.NotNil(t, log.CacheRate)
+			assert.Equal(t, tc.rate, *log.CacheRate)
+		})
+	}
+}
+
+func TestLogCacheRateRefreshAndCleanup(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	previous, previousType := LOG_DB, common.LogDatabaseType()
+	LOG_DB = db
+	common.SetLogDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		logCacheRates.invalidate()
+		LOG_DB = previous
+		common.SetLogDatabaseType(previousType)
+		assert.NoError(t, pool.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&Log{}))
+	ctx := t.Context()
+	now := time.Date(2026, 1, 12, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Create(&[]Log{
+		{Type: LogTypeConsume, UserId: 1, CreatedAt: now.Unix() - 600, PromptTokens: 100, Other: `{"cache_tokens":100}`},
+		{Type: LogTypeConsume, UserId: 1, CreatedAt: now.Unix(), PromptTokens: 100},
+	}).Error)
+	var snapshot cacheRateSnapshot
+	require.NoError(t, snapshot.refresh(ctx, now))
+	require.NotNil(t, snapshot.public.Overall)
+	require.Equal(t, 50.0, *snapshot.public.Overall)
+	require.NoError(t, db.Create(&Log{Type: LogTypeConsume, UserId: 1, CreatedAt: now.Unix() + 10, PromptTokens: 200}).Error)
+	// The same recent requests count once while moving into history.
+	for _, offset := range []time.Duration{time.Minute, 3 * time.Minute, 5 * time.Minute} {
+		require.NoError(t, snapshot.refresh(ctx, now.Add(offset)))
+		require.NotNil(t, snapshot.public.Overall)
+		assert.Equal(t, 25.0, *snapshot.public.Overall)
+	}
+	rate, err := GetUserCacheRate(ctx, 1)
+	require.NoError(t, err)
+	require.NotNil(t, rate)
+	require.Equal(t, 25.0, *rate)
+	removed, err := DeleteOldLogBatch(ctx, now.Unix(), 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, removed)
+	rate, err = GetUserCacheRate(ctx, 1)
+	require.NoError(t, err)
+	require.NotNil(t, rate)
+	assert.Zero(t, *rate)
+}
 
 // TestFormatUserLogsStripsQuotaSaturation verifies the admin-only quota
 // saturation marker (nested under other.admin_info) is removed for non-admin

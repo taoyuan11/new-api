@@ -17,14 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  getCoreRowModel,
-  useReactTable,
-  type VisibilityState,
-} from '@tanstack/react-table'
+import type { VisibilityState } from '@tanstack/react-table'
 import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
+
+import { useDataTable } from '@/components/data-table'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
@@ -48,7 +46,10 @@ const log = usageLogSchema.parse({
   use_time: 1.5,
   prompt_tokens: 1200,
   completion_tokens: 800,
+  cache_rate: 25,
+  cache_input_tokens: 1200,
   other: JSON.stringify({
+    input_tokens_total: 1200,
     cache_tokens: 300,
     cache_creation_tokens_5m: 200,
     model_ratio: 1,
@@ -63,11 +64,10 @@ function Fixture(props: {
 }) {
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
-  const table = useReactTable({
+  const { table } = useDataTable({
     data: props.logs ?? [log],
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    state: { columnVisibility: props.visibility ?? {} },
+    columnVisibility: props.visibility ?? {},
   })
   return (
     <>
@@ -208,7 +208,7 @@ it('hides sensitive names and disables full-text inspection when privacy is enab
 it('respects hidden columns and omits admin fields in the self view', () => {
   renderLogs({
     admin: false,
-    visibility: { token_name: false, model_name: false },
+    visibility: { token_name: false, model_name: false, cache_rate: false },
   })
   expect(
     screen.queryByRole('button', {
@@ -216,6 +216,7 @@ it('respects hidden columns and omits admin fields in the self view', () => {
     })
   ).not.toBeInTheDocument()
   expect(screen.queryByText('enterprise-production')).not.toBeInTheDocument()
+  expect(screen.queryByText('25%')).not.toBeInTheDocument()
 })
 
 it('keeps input, output and cache quantities readable without empty metric cells', () => {
@@ -224,6 +225,7 @@ it('keeps input, output and cache quantities readable without empty metric cells
   expect(screen.getByText('Output')).toBeVisible()
   expect(screen.getByText(/300/)).toBeVisible()
   expect(screen.getByText('Cache ↑ 200')).toBeVisible()
+  expect(screen.getByText('25%')).toBeVisible()
 })
 
 it('shows the established empty state when no logs exist', () => {

@@ -35,6 +35,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { CacheRateMeter } from '@/features/cache-rates/cache-rate-meter'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import {
   normalizeTierLabel,
@@ -53,12 +54,13 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { LOG_TYPE_ALL_VALUE } from '../../constants'
+import { LOG_TYPE_ALL_VALUE, LOG_TYPE_ENUM } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
   decodeBillingExprB64,
   getTieredBillingSummary,
+  getCacheWriteTokens,
   hasAnyCacheTokens,
   parseLogOther,
   isViolationFeeLog,
@@ -387,7 +389,7 @@ export function useCommonLogsColumns(
           return value.includes(String(row.original.type))
         },
         enableHiding: false,
-        size: 180,
+        size: 158,
       },
     ]
 
@@ -675,7 +677,7 @@ export function useCommonLogsColumns(
           </div>
         )
       },
-      size: 160,
+      size: 136,
     })
     columns.push(
       {
@@ -705,6 +707,7 @@ export function useCommonLogsColumns(
       },
       {
         accessorKey: 'is_stream',
+        size: 92,
         header: t('Stream'),
         cell: ({ row }) => {
           const log = row.original
@@ -731,6 +734,7 @@ export function useCommonLogsColumns(
       },
       {
         accessorKey: 'prompt_tokens',
+        size: 134,
         header: t('Tokens', { context: 'usage' }),
         cell: ({ row }) => {
           const log = row.original
@@ -740,17 +744,16 @@ export function useCommonLogsColumns(
 
           const promptTokens = log.prompt_tokens || 0
           const completionTokens = log.completion_tokens || 0
-          if (promptTokens === 0 && completionTokens === 0) {
+          if (
+            promptTokens === 0 &&
+            completionTokens === 0 &&
+            !log.cache_input_tokens
+          ) {
             return <span className='text-muted-foreground text-xs'>-</span>
           }
 
           const cacheReadTokens = other?.cache_tokens || 0
-          const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-          const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-          const hasSplitCache = cacheWrite5m > 0 || cacheWrite1h > 0
-          const cacheWriteTokens = hasSplitCache
-            ? cacheWrite5m + cacheWrite1h
-            : other?.cache_creation_tokens || 0
+          const cacheWriteTokens = getCacheWriteTokens(other)
 
           return (
             <div className='flex flex-col gap-0.5'>
@@ -777,7 +780,29 @@ export function useCommonLogsColumns(
         },
       },
       {
+        accessorKey: 'cache_rate',
+        header: t('Cache rate'),
+        size: 88,
+        cell: ({ row }) => {
+          const log = row.original
+          if (log.type !== LOG_TYPE_ENUM.CONSUME) return null
+          if (log.cache_rate == null) {
+            return <span className='text-muted-foreground'>—</span>
+          }
+          return (
+            <div className='w-16'>
+              <CacheRateMeter
+                compact
+                label={t('Cache rate')}
+                rate={log.cache_rate}
+              />
+            </div>
+          )
+        },
+      },
+      {
         accessorKey: 'quota',
+        size: 112,
         header: t('Cost'),
         cell: ({ row }) => {
           const log = row.original
@@ -797,6 +822,7 @@ export function useCommonLogsColumns(
 
       {
         accessorKey: 'use_time',
+        size: 110,
         header: t('Timing'),
         cell: ({ row }) => {
           const log = row.original

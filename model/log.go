@@ -77,6 +77,9 @@ type Log struct {
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
 	Other             string `json:"other"`
+
+	CacheRate        *float64 `json:"cache_rate,omitempty" gorm:"-"`
+	CacheInputTokens int64    `json:"cache_input_tokens,omitempty" gorm:"-"`
 }
 
 // don't use iota, avoid change log type value
@@ -137,6 +140,11 @@ func FormatRootLogs(logs []*Log) {
 }
 
 func (log *Log) formatForViewer(visibility logOtherVisibility) {
+	if log.Type == LogTypeConsume {
+		usage := inputCacheUsage(int64(log.PromptTokens), log.Other)
+		log.CacheRate = usage.rate()
+		log.CacheInputTokens = usage.input
+	}
 	if log.Type == LogTypeError || log.Type == LogTypeRefund {
 		log.Content = common.PublicErrorText(log.Content)
 	}
@@ -805,12 +813,16 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		).Error; err != nil {
 			return 0, err
 		}
+		logCacheRates.invalidate()
 		return total, nil
 	}
 
 	result := LOG_DB.WithContext(ctx).Where("created_at < ?", targetTimestamp).Limit(limit).Delete(&Log{})
 	if nil != result.Error {
 		return 0, result.Error
+	}
+	if result.RowsAffected > 0 {
+		logCacheRates.invalidate()
 	}
 	return result.RowsAffected, nil
 }

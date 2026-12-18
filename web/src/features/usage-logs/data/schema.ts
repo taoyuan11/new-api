@@ -35,6 +35,8 @@ export const usageLogSchema = z.object({
   quota: z.number().default(0),
   prompt_tokens: z.number().default(0),
   completion_tokens: z.number().default(0),
+  cache_rate: z.number().min(0).max(100).optional(),
+  cache_input_tokens: z.number().positive().optional(),
   use_time: z.number().default(0),
   is_stream: z.boolean().default(false),
   channel: z.number().default(0),

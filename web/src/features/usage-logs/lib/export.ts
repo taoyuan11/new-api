@@ -18,8 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
+import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
-import { logTokenName, parseLogOther, renderLogContent } from './format'
+import {
+  getCacheWriteTokens,
+  logTokenName,
+  parseLogOther,
+  renderLogContent,
+} from './format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -46,6 +52,7 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
     t('Output Tokens'),
     t('Cache Read'),
     t('Cache Write'),
+    t('Cache rate'),
     t('Cost'),
     t('Duration'),
     t('IP'),
@@ -62,11 +69,6 @@ export function getLogCsvRow(
 ): string[] {
   const other = parseLogOther(log.other ?? '')
   const usage = isDisplayableLogType(log.type)
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m ?? 0) +
-      (other?.cache_creation_tokens_1h ?? 0) ||
-    other?.cache_creation_tokens ||
-    0
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -85,7 +87,10 @@ export function getLogCsvRow(
     usage ? String(log.prompt_tokens ?? 0) : '',
     usage ? String(log.completion_tokens ?? 0) : '',
     usage ? String(other?.cache_tokens ?? 0) : '',
-    usage ? String(cacheWrite) : '',
+    usage ? String(getCacheWriteTokens(other)) : '',
+    log.type === LOG_TYPE_ENUM.CONSUME && log.cache_rate != null
+      ? `${log.cache_rate}%`
+      : '',
     usage ? formatLogQuota(log.quota ?? 0) : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
     log.ip ?? '',

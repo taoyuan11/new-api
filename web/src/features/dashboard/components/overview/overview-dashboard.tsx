@@ -46,8 +46,9 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
+import { CacheRatePanel } from '@/features/cache-rates/cache-rate-panel'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
@@ -788,6 +789,18 @@ export function OverviewDashboard() {
           )}
 
           <SummaryCards />
+
+          <CacheRatePanel
+            action={
+              <Link
+                to='/usage-logs'
+                className={buttonVariants({ variant: 'ghost', size: 'sm' })}
+              >
+                {t('View logs')}
+                <ArrowRight data-icon='inline-end' aria-hidden='true' />
+              </Link>
+            }
+          />
 
           {showContentPanels && (
             <CardStaggerContainer

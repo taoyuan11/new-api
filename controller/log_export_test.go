@@ -109,6 +109,11 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 				mainType = common.DatabaseTypeSQLite
 			}
 			useLogExportDatabases(t, mainDB, db, mainType, tc.typ)
+			if mainType == common.DatabaseTypeSQLite {
+				mainPool, err := mainDB.DB()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = mainPool.Close() })
+			}
 			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
 			if tc.kind == "sqlite" {
 				previousPath := common.SQLitePath
@@ -153,13 +158,57 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
 
-			t.Run("usage statistics", verifyLogStatsUserScope)
-
 			t.Run("database outage", func(t *testing.T) {
 				verifyDatabaseOutageResponses(t, query)
 			})
+			t.Run("cache rates", verifyLogCacheRates)
+			t.Run("usage statistics", verifyLogStatsUserScope)
 		})
 	}
+}
+
+func verifyLogCacheRates(t *testing.T) {
+	now := time.Now().Unix()
+	logs := []model.Log{
+		{UserId: 51, Username: "old-name", Type: model.LogTypeConsume, CreatedAt: now - 400*86400, Group: "alpha", ModelName: "a", PromptTokens: 100, CompletionTokens: 500, Other: `{"cache_tokens":80,"image_cache_tokens":20}`},
+		{UserId: 52, Type: model.LogTypeConsume, CreatedAt: now, Group: "beta", ModelName: "a", PromptTokens: 300, Other: `{"cache_tokens":0}`},
+		{UserId: 51, Type: model.LogTypeConsume, CreatedAt: now, Group: "beta", ModelName: "b", RequestId: "split", Other: `{"usage_semantic":"anthropic","cache_tokens":60,"cache_creation_tokens_5m":30,"cache_creation_tokens_1h":10,"cache_write_tokens":40}`},
+		{UserId: 51, Type: model.LogTypeConsume, CreatedAt: now, Group: "alpha", ModelName: "b", PromptTokens: 100, RequestId: "normalized", Other: `{"cache_tokens":100,"input_tokens_total":200,"admin_info":{"channel_id":8}}`},
+		{UserId: 53, Type: model.LogTypeConsume, CreatedAt: now, Group: "empty", ModelName: "empty", CompletionTokens: 123},
+		{UserId: 51, Type: model.LogTypeError, CreatedAt: now, PromptTokens: 1000, Other: `{"cache_tokens":900}`},
+		{UserId: 51, Type: model.LogTypeConsume, CreatedAt: now, PromptTokens: 100, Other: `{"cache_tokens":-500}`},
+	}
+	require.NoError(t, model.LOG_DB.Create(&logs).Error)
+
+	public := callLogHandler(t, GetPublicCacheRates, 0, 0, "user_id=52")[0]
+	require.Equal(t, true, public["success"])
+	assert.Equal(t, map[string]any{
+		"overall": 34.29,
+		"groups":  []any{map[string]any{"name": "beta", "rate": 15.0}, map[string]any{"name": "alpha", "rate": 60.0}},
+		"models":  []any{map[string]any{"name": "a", "rate": 20.0}, map[string]any{"name": "b", "rate": 53.33}},
+	}, public["data"])
+	for _, tc := range []struct {
+		id   int
+		want any
+	}{{51, 60.0}, {52, 0.0}, {53, nil}} {
+		own := callLogHandler(t, GetSelfCacheRate, tc.id, common.RoleCommonUser, "user_id=52&username=old-name")[0]
+		require.Equal(t, true, own["success"])
+		assert.Equal(t, map[string]any{"rate": tc.want}, own["data"])
+	}
+	assert.Equal(t, false, callLogHandler(t, GetSelfCacheRate, 0, 0, "")[0]["success"])
+
+	list := callLogHandler(t, GetUserLogs, 51, common.RoleCommonUser, "")[0]
+	require.Equal(t, true, list["success"])
+	items := list["data"].(map[string]any)["items"].([]any)
+	seen := map[string]any{}
+	for _, item := range items {
+		row := item.(map[string]any)
+		assert.NotContains(t, row["other"], "admin_info")
+		if rate, ok := row["cache_rate"]; ok {
+			seen[row["request_id"].(string)] = []any{rate, row["cache_input_tokens"]}
+		}
+	}
+	assert.Equal(t, map[string]any{"split": []any{60.0, 100.0}, "normalized": []any{50.0, 200.0}}, seen)
 }
 
 func verifyLogStatsUserScope(t *testing.T) {
@@ -220,6 +269,8 @@ func verifyDatabaseOutageResponses(t *testing.T, query string) {
 	}
 	model.DB, model.LOG_DB = mainDB, unavailable
 	assert.Equal(t, want, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query)[0])
+	assert.Equal(t, false, callLogHandler(t, GetPublicCacheRates, 0, 0, "")[0]["success"])
+	assert.Equal(t, want, callLogHandler(t, GetSelfCacheRate, 1, common.RoleCommonUser, "")[0])
 	invalid := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, "model_name=%25%25")[0]
 	assert.Equal(t, "The search pattern cannot contain consecutive % wildcards", invalid["message_key"])
 
